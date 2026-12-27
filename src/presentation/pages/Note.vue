@@ -81,7 +81,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { NoteContent } from '@/domain/entities/Note';
 import { useHead } from 'unhead';
 import { useI18n } from 'vue-i18n';
-import { makeElementScreenshot } from '@/infrastructure/utils/screenshot';
+import { useNoteCover } from '@/application/services/useNoteCover';
 import useNoteSettings from '@/application/services/useNoteSettings';
 import { useNoteEditor } from '@/application/services/useNoteEditor';
 import NoteHeader from '@/presentation/components/note-header/NoteHeader.vue';
@@ -114,6 +114,7 @@ const { isMobile } = useViewport();
 
 const { note, noteTools, save, noteTitle, canEdit, noteParents, noteHierarchy } = useNote({
   id: noteId,
+  parentId: toRef(props, 'parentId'),
 });
 
 /**
@@ -138,6 +139,11 @@ function redirectToNoteSettings(): void {
 
 const { updateCover } = useNoteSettings();
 
+/**
+ * Schedules cover refreshes for the edited note
+ */
+const cover = useNoteCover(updateCover);
+
 const { isEditorReady, editorConfig } = useNoteEditor({
   noteTools,
   noteContentResolver: () => note.value?.content,
@@ -155,41 +161,28 @@ const sidebarPosition = computed<SidebarPosition>(() => noteHierarchy.value?.sid
 const editor = ref<typeof Editor | undefined>(undefined);
 
 /**
- * Callback for editor change. Saves the note
+ * Callback for editor change. Saves the note and hands the cover refresh to the scheduler
  *
  * @param data - editor data
  */
 async function noteChanged(data: NoteContent): Promise<void> {
-  const isEmpty = editor.value?.isEmpty();
+  if (editor.value?.isEmpty()) {
+    cover.clear();
 
-  let updatedNoteCover: Blob | null = null;
+    return;
+  }
 
   /**
-   * Get html element with note
+   * Live editor holder, the scheduler clones it once the save succeeds
    */
-  const editorElement = editor.value ? editor.value.element : null;
+  const editorElement = editor.value?.element ?? null;
+  const saved = save(data, props.parentId);
 
-  if (!isEmpty) {
-    await save(data, props.parentId);
-    /**
-     * In case if we do not have note id, we can change its cover, and we need successful data for cover
-     * We need to do it after saving in case of note creation
-     */
-    if (editorElement !== null) {
-      updatedNoteCover = await makeElementScreenshot(editorElement, {
-        background: 'var(--base--bg-primary)',
-        color: 'var(--base--text)',
-        display: 'flex',
-        justifyContent: 'center',
-        width: '1200px',
-        height: '900px',
-        paddingTop: '100px',
-      });
-    }
-    if (updatedNoteCover !== null && props.id !== null) {
-      await updateCover(props.id, updatedNoteCover);
-    }
+  if (editorElement !== null) {
+    cover.changed(editorElement, saved, props.id);
   }
+
+  await saved;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { onMounted, ref, type Ref, type MaybeRefOrGetter, computed, toValue, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, type Ref, type MaybeRefOrGetter, computed, toValue, watch } from 'vue';
 import { noteService, editorToolsService } from '@/domain';
 import type { Note, NoteContent, NoteId } from '@/domain/entities/Note';
 import type { NoteTool } from '@/domain/entities/Note';
@@ -54,8 +54,16 @@ interface UseNoteComposableState {
 
   /**
    * Creates/updates the note
+   * @returns id of the created or updated note
    */
-  save: (content: NoteContent, parentId: NoteId | undefined) => Promise<void>;
+  save: (content: NoteContent, parentId: NoteId | undefined) => Promise<NoteId>;
+
+  /**
+   * Id that replaces the route of the current draft, null when no draft is being replaced
+   *
+   * Lets the page distinguish the draft receiving its own id from switching to another note
+   */
+  replacingDraftId: Ref<NoteId | null>;
 
   /**
    * Returns list of tools used in note
@@ -103,6 +111,13 @@ interface UseNoteComposableOptions {
    * Note identifier
    */
   id: MaybeRefOrGetter<NoteId | null>;
+
+  /**
+   * Identifier of the parent note of a new note, undefined for a root note
+   *
+   * Distinguishes new notes opened one after another in the same page
+   */
+  parentId?: MaybeRefOrGetter<NoteId | undefined>;
 }
 
 /**
@@ -115,6 +130,11 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
    * Current note identifier
    */
   const currentId = computed(() => toValue(options.id));
+
+  /**
+   * Identifier of the parent note of the current new note
+   */
+  const currentParentId = computed(() => toValue(options.parentId));
 
   /**
    * Currently opened note
@@ -143,10 +163,32 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
   const route = useRoute();
 
   /**
-   * Is there any note currently saving
-   * Used to prevent re-load note after draft is saved
+   * Id that replaces the route of the current draft, null when no draft is being replaced
    */
-  const isNoteSaving = ref<boolean>(false);
+  const replacingDraftId = ref<NoteId | null>(null);
+
+  /**
+   * Sequence number of the latest started save
+   *
+   * A completion of an older save or of a save started for a previously opened note must not update the state
+   */
+  let lastSaveSequence = 0;
+
+  /**
+   * Creation of a draft note that is in progress
+   *
+   * Fast edits of the same draft wait for the created note instead of creating duplicates
+   */
+  let pendingCreation: { parentId: NoteId | undefined; note: Promise<Note> } | null = null;
+
+  /**
+   * Whether the page using this composable was unmounted
+   */
+  let isUnmounted = false;
+
+  onBeforeUnmount(() => {
+    isUnmounted = true;
+  });
 
   /**
    * Note Title identifier
@@ -250,59 +292,107 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
   }
 
   /**
+   * Replaces the draft route with the created note
+   * @param id - Id of the created note
+   */
+  async function openCreatedNote(id: NoteId): Promise<void> {
+    replacingDraftId.value = id;
+
+    try {
+      await router.replace({
+        name: 'note',
+        params: {
+          id,
+        },
+      });
+    } finally {
+      replacingDraftId.value = null;
+    }
+
+    patchOpenedPageByUrl(
+      route.path,
+      {
+        title: noteTitle.value,
+        url: route.path,
+      });
+
+    /**
+     * Get note Hierarchy when new Note is created
+     */
+    void getNoteHierarchy(id);
+  }
+
+  /**
    * Saves the note
    * @param content - Note content (Editor.js data)
    * @param parentId - Id of the parent note. If null, then it's a root note
+   * @returns id of the created or updated note
    */
-  async function save(content: NoteContent, parentId: NoteId | undefined): Promise<void> {
+  async function save(content: NoteContent, parentId: NoteId | undefined): Promise<NoteId> {
     if (note.value === null) {
       throw new Error('Note is not loaded yet');
     }
+
+    const sequence = ++lastSaveSequence;
+    const id = currentId.value;
 
     /**
      * Resolve tools that are used in note
      */
     const specifiedNoteTools = resolveToolsByContent(content);
 
-    isNoteSaving.value = true;
+    let savedId: NoteId;
 
-    if (currentId.value === null) {
+    if (id !== null) {
+      await noteService.updateNoteContentAndTools(id, content, specifiedNoteTools);
+
+      savedId = id;
+    } else if (pendingCreation !== null && pendingCreation.parentId === parentId) {
+      /**
+       * The draft is being created by a previous save, so save the content as an update of the created note
+       */
+      const created = await pendingCreation.note;
+
+      await noteService.updateNoteContentAndTools(created.id, content, specifiedNoteTools);
+
+      savedId = created.id;
+    } else {
       /**
        * @todo try-catch domain errors
        */
-      const noteCreated = await noteService.createNote(content, specifiedNoteTools, parentId);
+      const creation = noteService.createNote(content, specifiedNoteTools, parentId);
 
-      /**
-       * Replace the current route with note id
-       */
-      await router.replace({
-        name: 'note',
-        params: {
-          id: noteCreated.id,
-        },
-      });
+      pendingCreation = {
+        parentId,
+        note: creation,
+      };
 
-      patchOpenedPageByUrl(
-        route.path,
-        {
-          title: noteTitle.value,
-          url: route.path,
-        });
+      try {
+        const created = await creation;
 
-      /**
-       * Get note Hierarchy when new Note is created
-       */
-      void getNoteHierarchy(noteCreated.id);
-    } else {
-      await noteService.updateNoteContentAndTools(currentId.value, content, specifiedNoteTools);
+        savedId = created.id;
+
+        /**
+         * The user could have left the draft while it was being created
+         */
+        if (!isUnmounted && pendingCreation?.note === creation) {
+          await openCreatedNote(created.id);
+        }
+      } finally {
+        if (pendingCreation?.note === creation) {
+          pendingCreation = null;
+        }
+      }
     }
 
     /**
      * Store just saved content in memory
      */
-    lastUpdateContent.value = content;
+    if (sequence === lastSaveSequence && !isUnmounted) {
+      lastUpdateContent.value = content;
+    }
 
-    isNoteSaving.value = false;
+    return savedId;
   }
 
   /**
@@ -376,7 +466,20 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
     }
   }
 
-  watch(currentId, (newId, prevId) => {
+  watch([currentId, currentParentId], ([newId]) => {
+    /**
+     * The draft receives the id of the note just created from it: there is nothing to load or to reset
+     */
+    if (newId !== null && newId === replacingDraftId.value) {
+      return;
+    }
+
+    /**
+     * Saves and creations of the previously opened note are not relevant anymore
+     */
+    lastSaveSequence++;
+    pendingCreation = null;
+
     /**
      * One note is open, user clicks on "+" to create another new note
      * Clear existing note
@@ -384,16 +487,6 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
     if (newId === null) {
       resetNote();
 
-      return;
-    }
-
-    const isDraftSaving = prevId === null && isNoteSaving.value;
-
-    /**
-     * Case for newly created note,
-     * we don't need to re-load it
-     */
-    if (isDraftSaving) {
       return;
     }
 
@@ -424,5 +517,6 @@ export default function (options: UseNoteComposableOptions): UseNoteComposableSt
     noteParents,
     parentNote,
     noteHierarchy,
+    replacingDraftId,
   };
 }

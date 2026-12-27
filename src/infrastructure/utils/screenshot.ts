@@ -1,15 +1,11 @@
 import html2canvas from 'html2canvas';
 
 /**
- * Make html element screenshot
- * @param element - id of element, which we want to be screenshot
+ * Create a container that frames a snapshot for capturing
  * @param containerStyles - styles for screenshot container
- * @returns binary image data
+ * @returns detached container
  */
-export async function makeElementScreenshot(element: HTMLElement, containerStyles: Partial<CSSStyleDeclaration>): Promise<Blob | null> {
-  /**
-   * Create container for filling element to screen
-   */
+function createScreenshotContainer(containerStyles: Partial<CSSStyleDeclaration>): HTMLElement {
   const screenshotContainer = document.createElement('div');
 
   screenshotContainer.setAttribute('color-scheme', 'dark');
@@ -22,31 +18,58 @@ export async function makeElementScreenshot(element: HTMLElement, containerStyle
   Object.assign(screenshotContainer.style, containerStyles);
 
   /**
-   * Make clone of element for screen to fill container
-   */
-  const clonedElement = element.cloneNode(true);
-
-  /**
    * Set base styles to container, it need to be out of window
    */
   screenshotContainer.style.position = 'absolute';
   screenshotContainer.style.top = '-9999px';
   screenshotContainer.style.left = '-9999px';
 
+  return screenshotContainer;
+}
+
+/**
+ * Render a detached snapshot of an element to a PNG image
+ * @param snapshot - clone of the element to capture, taken before the original changes
+ * @param containerStyles - styles for screenshot container
+ * @returns binary image data or null when nothing is encoded
+ */
+export async function renderElementScreenshot(
+  snapshot: HTMLElement,
+  containerStyles: Partial<CSSStyleDeclaration>
+): Promise<Blob | null> {
+  const screenshotContainer = createScreenshotContainer(containerStyles);
+
+  screenshotContainer.appendChild(snapshot);
   document.body.appendChild(screenshotContainer);
 
-  screenshotContainer.appendChild(clonedElement);
+  try {
+    const canvas = await html2canvas(screenshotContainer);
 
-  const canvas = await html2canvas(screenshotContainer);
-
-  return new Promise((resolve) => {
-    canvas.toBlob((data) => {
-      resolve(data);
-      /**
-       * Remove element from container
-       */
-      screenshotContainer.removeChild(clonedElement);
-    }, 'image/png');
+    return await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, 'image/png');
+    });
+  } finally {
+    /**
+     * Remove the container together with the snapshot after any outcome
+     */
+    screenshotContainer.remove();
   }
-  );
+}
+
+/**
+ * Make html element screenshot
+ * @param element - element which we want to be screenshot
+ * @param containerStyles - styles for screenshot container
+ * @returns binary image data or null when nothing is encoded
+ */
+export async function makeElementScreenshot(
+  element: HTMLElement,
+  containerStyles: Partial<CSSStyleDeclaration>
+): Promise<Blob | null> {
+  /**
+   * Clone the element to capture its current state without detaching it from the page
+   */
+  const snapshot = element.cloneNode(true) as HTMLElement;
+
+  return renderElementScreenshot(snapshot, containerStyles);
 }
