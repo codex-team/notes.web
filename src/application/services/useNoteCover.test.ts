@@ -52,11 +52,13 @@ function editor(text: string): { element: HTMLElement; clone: MockInstance<Eleme
   };
 }
 
+const quietPeriod = 2000;
+
 /**
- * Run the deferred background tasks and wait for pending microtasks
+ * Let a saved edit reach the end of the quiet period and start deferred rendering
  */
 async function flushTasks(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(quietPeriod + 1);
 }
 
 describe('useNoteCover', () => {
@@ -101,6 +103,50 @@ describe('useNoteCover', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('captures the final saved edit only after two quiet seconds', async () => {
+    const { element, clone } = editor('v1');
+    const { changed } = useNoteCover(updateCover, 'a');
+    const gap = 500;
+
+    changed(element, Promise.resolve('a'));
+    await vi.advanceTimersByTimeAsync(gap);
+    element.textContent = 'v2';
+    changed(element, Promise.resolve('a'));
+    await vi.advanceTimersByTimeAsync(gap);
+    element.textContent = 'v3';
+    changed(element, Promise.resolve('a'));
+    await vi.advanceTimersByTimeAsync(quietPeriod - 1);
+
+    expect(clone).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2);
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(rendered()).toEqual(['v3']);
+    expect(uploaded()).toEqual(['a']);
+  });
+
+  it('snapshots an already saved edit when leaving before the quiet period', async () => {
+    const { element, clone } = editor('Outgoing edit');
+    const { changed, close } = useNoteCover(updateCover, 'a');
+
+    changed(element, Promise.resolve('a'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(clone).not.toHaveBeenCalled();
+
+    close();
+    element.textContent = 'Next note';
+    expect(clone).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rendered()).toEqual(['Outgoing edit']);
+    expect(uploaded()).toEqual(['a']);
+
+    await flushTasks();
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(uploaded()).toEqual(['a']);
   });
 
   it('captures and uploads the content once the save succeeds', async () => {

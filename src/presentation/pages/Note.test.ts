@@ -192,6 +192,13 @@ async function flushTasks(): Promise<void> {
   await vi.advanceTimersByTimeAsync(1);
 }
 
+const quietPeriod = 2000;
+
+/** Wait for the quiet period plus the deferred render */
+async function waitForCover(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(quietPeriod + 1);
+}
+
 /**
  * Note loaded by id, its title is derived from the id
  * @param id - id of the note
@@ -305,7 +312,7 @@ afterEach(() => {
 });
 
 describe('Note page', () => {
-  it('starts the save at once and captures the cover once it succeeds', async () => {
+  it('starts the save at once and captures the cover after the save and the quiet period', async () => {
     const save = deferred<void>();
 
     mocks.noteService.updateNoteContentAndTools.mockReturnValue(save.promise);
@@ -322,7 +329,9 @@ describe('Note page', () => {
 
     save.resolve();
     await flushTasks();
+    expect(render).not.toHaveBeenCalled();
 
+    await waitForCover();
     expect(renderedTexts()).toEqual(['Hello']);
     expect(uploadedIds()).toEqual(['a']);
     expect(container.textContent).toContain('Hello');
@@ -347,7 +356,7 @@ describe('Note page', () => {
     expect(mocks.noteService.updateNoteContentAndTools).toHaveBeenLastCalledWith('b', content('B edit'), []);
 
     saveB.resolve();
-    await flushTasks();
+    await waitForCover();
 
     expect(renderedTexts()).toEqual(['B edit']);
     expect(uploadedIds()).toEqual(['b']);
@@ -368,11 +377,11 @@ describe('Note page', () => {
     const { router } = await mountAt('/note/b');
 
     editor().change(content('B edit'));
-    await flushTasks();
+    await waitForCover();
     await router.push('/note/a');
     await flushTasks();
     editor().change(content('A edit'));
-    await flushTasks();
+    await waitForCover();
     expect(renderedTexts()).toEqual(['B edit', 'A edit']);
 
     await router.push('/note/b');
@@ -413,7 +422,7 @@ describe('Note page', () => {
 
     second.resolve({ id: 'second',
       content: content('Second draft') });
-    await flushTasks();
+    await waitForCover();
 
     expect(router.currentRoute.value.path).toBe('/note/second');
     expect(renderedTexts()).toEqual(['First draft', 'Second draft']);
@@ -427,7 +436,7 @@ describe('Note page', () => {
     { name: 'child note',
       path: '/note/parent/new',
       parentId: 'parent' },
-  ])('uploads the cover of a new $name with the created id', async ({ path, parentId }) => {
+  ])('keeps waiting for a quiet period when the new $name receives its id', async ({ path, parentId }) => {
     mocks.noteService.createNote.mockResolvedValue({ id: 'created-id',
       content: content('Hello') });
 
@@ -442,6 +451,9 @@ describe('Note page', () => {
 
     expect(router.currentRoute.value.path).toBe('/note/created-id');
     expect(mocks.noteService.getNoteById).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+
+    await waitForCover();
     expect(renderedTexts()).toEqual(['Hello']);
     expect(uploadedIds()).toEqual(['created-id']);
   });

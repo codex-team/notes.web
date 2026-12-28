@@ -1,6 +1,9 @@
 import type { NoteId } from '@/domain/entities/Note';
 import { renderElementScreenshot } from '@/infrastructure/utils/screenshot';
 
+/** Quiet period after the last edit before taking its cover snapshot */
+const CAPTURE_DELAY_MS = 2000;
+
 /** Styles of the temporary container that frames the editor snapshot for rendering */
 const COVER_CONTAINER_STYLES: Partial<CSSStyleDeclaration> = {
   background: 'var(--base--bg-primary)',
@@ -39,10 +42,15 @@ interface Capture {
   element: HTMLElement;
 }
 
+interface PendingCapture extends Capture {
+  session: NoteCovers;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 /** Shared work of one note, with one active job and at most one newer edit */
 interface NoteCovers {
   id: NoteId | null;
-  pending: (Capture & { session: NoteCovers }) | null;
+  pending: PendingCapture | null;
   active: CoverJob | null;
   waiting: Capture | null;
 }
@@ -82,19 +90,30 @@ async function render({ job, element }: Capture, id: NoteId): Promise<void> {
   }
 }
 
+function takePending(covers: NoteCovers): PendingCapture | null {
+  const { pending } = covers;
+
+  covers.pending = null;
+
+  if (pending?.timer != null) {
+    clearTimeout(pending.timer);
+  }
+
+  return pending;
+}
+
 /**
  * Detach the latest edit from the live editor without waiting for its save
  * @param covers - Work of the note being captured
  */
 function snapshot(covers: NoteCovers): void {
-  const { pending } = covers;
+  const pending = takePending(covers);
 
   if (pending !== null) {
     covers.waiting = {
       job: pending.job,
       element: pending.element.cloneNode(true) as HTMLElement,
     };
-    covers.pending = null;
   }
 }
 
@@ -103,7 +122,7 @@ function snapshot(covers: NoteCovers): void {
  * @param covers - Work of the note to continue
  */
 function advance(covers: NoteCovers): void {
-  if (covers.pending !== null && covers.pending.job.savedId !== null) {
+  if (covers.pending?.timer === null && covers.pending.job.savedId !== null) {
     snapshot(covers);
   }
 
@@ -134,7 +153,7 @@ function advance(covers: NoteCovers): void {
 }
 
 function invalidate(covers: NoteCovers): void {
-  covers.pending = null;
+  takePending(covers);
   covers.waiting = null;
 
   if (covers.active !== null) {
@@ -169,7 +188,7 @@ function assignId(covers: NoteCovers, id: NoteId): boolean {
 
 function discard(covers: NoteCovers, job: CoverJob): void {
   if (covers.pending?.job === job) {
-    covers.pending = null;
+    takePending(covers);
   } else if (covers.waiting?.job === job) {
     covers.waiting = null;
   } else {
@@ -180,7 +199,7 @@ function discard(covers: NoteCovers, job: CoverJob): void {
 }
 
 /**
- * Capture a note's latest saved edit and serialize its cover writes independently of autosave.
+ * Capture a note's latest saved edit after typing pauses and serialize its cover writes independently of autosave.
  * @param updateCover - Upload of the rendered cover
  * @param id - Id of the initially opened note, null for a draft
  */
@@ -203,9 +222,18 @@ export function useNoteCover(updateCover: PublishCover, id: NoteId | null): UseN
       stale: false,
     };
 
-    covers.pending = { job,
+    const pending: PendingCapture = {
+      job,
       element,
-      session };
+      session,
+      timer: null,
+    };
+
+    covers.pending = pending;
+    pending.timer = setTimeout(() => {
+      pending.timer = null;
+      advance(covers);
+    }, CAPTURE_DELAY_MS);
     advance(covers);
 
     void saved.then((savedId) => {
