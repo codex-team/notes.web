@@ -74,7 +74,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref, toRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue';
 import { Button, Editor, PageBlock, VerticalMenu, useViewport, type VerticalMenuItem } from '@codexteam/ui/vue';
 import useNote from '@/application/services/useNote';
 import { useRoute, useRouter } from 'vue-router';
@@ -112,7 +112,7 @@ const noteId = toRef(props, 'id');
 
 const { isMobile } = useViewport();
 
-const { note, noteTools, save, noteTitle, canEdit, noteParents, noteHierarchy } = useNote({
+const { note, noteTools, save, noteTitle, canEdit, noteParents, noteHierarchy, replacingDraftId } = useNote({
   id: noteId,
   parentId: toRef(props, 'parentId'),
 });
@@ -142,7 +142,17 @@ const { updateCover } = useNoteSettings();
 /**
  * Schedules cover refreshes for the edited note
  */
-const cover = useNoteCover(updateCover);
+const cover = useNoteCover(updateCover, props.id);
+
+watch([noteId, () => props.parentId], ([id], [previousId]) => {
+  if (previousId === null && id !== null && id === replacingDraftId.value) {
+    cover.identify(id);
+  } else {
+    cover.open(id);
+  }
+});
+
+onBeforeUnmount(cover.close);
 
 const { isEditorReady, editorConfig } = useNoteEditor({
   noteTools,
@@ -172,14 +182,11 @@ async function noteChanged(data: NoteContent): Promise<void> {
     return;
   }
 
-  /**
-   * Live editor holder, the scheduler clones it once the save succeeds
-   */
   const editorElement = editor.value?.element ?? null;
   const saved = save(data, props.parentId);
 
   if (editorElement !== null) {
-    cover.changed(editorElement, saved, props.id);
+    cover.changed(editorElement, saved);
   }
 
   await saved;

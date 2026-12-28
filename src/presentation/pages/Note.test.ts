@@ -359,6 +359,67 @@ describe('Note page', () => {
     expect(uploadedIds()).toEqual(['b', 'a']);
   });
 
+  it('clears only the reopened note even before its first non-empty edit', async () => {
+    const imageB = deferred<Blob | null>();
+    const imageA = deferred<Blob | null>();
+
+    render.mockReturnValueOnce(imageB.promise).mockReturnValueOnce(imageA.promise);
+
+    const { router } = await mountAt('/note/b');
+
+    editor().change(content('B edit'));
+    await flushTasks();
+    await router.push('/note/a');
+    await flushTasks();
+    editor().change(content('A edit'));
+    await flushTasks();
+    expect(renderedTexts()).toEqual(['B edit', 'A edit']);
+
+    await router.push('/note/b');
+    await flushTasks();
+    editor().change(content(''));
+    imageB.resolve(png);
+    imageA.resolve(png);
+    await flushTasks();
+
+    expect(uploadedIds()).toEqual(['a']);
+  });
+
+  it('keeps outgoing child draft covers tied to their own saves before either draft has an id', async () => {
+    const first = deferred<NoteDTO['note']>();
+    const second = deferred<NoteDTO['note']>();
+
+    mocks.noteService.createNote.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const { router } = await mountAt('/note/first-parent/new');
+
+    editor().change(content('First draft'));
+    await router.push('/note/second-parent/new');
+    await flushTasks();
+    editor().change(content('Second draft'));
+    await flushTasks();
+
+    expect(mocks.noteService.createNote).toHaveBeenNthCalledWith(1, content('First draft'), [], 'first-parent');
+    expect(mocks.noteService.createNote).toHaveBeenNthCalledWith(2, content('Second draft'), [], 'second-parent');
+    expect(render).not.toHaveBeenCalled();
+
+    first.resolve({ id: 'first',
+      content: content('First draft') });
+    await flushTasks();
+
+    expect(router.currentRoute.value.path).toBe('/note/second-parent/new');
+    expect(renderedTexts()).toEqual(['First draft']);
+    expect(uploadedIds()).toEqual(['first']);
+
+    second.resolve({ id: 'second',
+      content: content('Second draft') });
+    await flushTasks();
+
+    expect(router.currentRoute.value.path).toBe('/note/second');
+    expect(renderedTexts()).toEqual(['First draft', 'Second draft']);
+    expect(uploadedIds()).toEqual(['first', 'second']);
+  });
+
   it.each([
     { name: 'root note',
       path: '/new',
@@ -383,6 +444,111 @@ describe('Note page', () => {
     expect(mocks.noteService.getNoteById).not.toHaveBeenCalled();
     expect(renderedTexts()).toEqual(['Hello']);
     expect(uploadedIds()).toEqual(['created-id']);
+  });
+
+  it('snapshots the pending cover on leaving to Home without waiting for the save or rendering', async () => {
+    const save = deferred<void>();
+    const rendering = deferred<Blob>();
+
+    mocks.noteService.updateNoteContentAndTools.mockReturnValue(save.promise);
+    render.mockReturnValue(rendering.promise);
+
+    const { router, container } = await mountAt('/note/a');
+
+    editor().change(content('Hello'));
+
+    expect(mocks.noteService.updateNoteContentAndTools).toHaveBeenCalledWith('a', content('Hello'), []);
+
+    await router.push('/');
+    await flushTasks();
+
+    expect(container.textContent).toContain('Home');
+    expect(render).not.toHaveBeenCalled();
+
+    save.resolve();
+    await flushTasks();
+
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(render.mock.calls[0][0].isConnected).toBe(false);
+    expect(render.mock.calls[0][0].textContent).toBe('Hello');
+    expect(mocks.updateCover).not.toHaveBeenCalled();
+
+    rendering.resolve(png);
+    await flushTasks();
+
+    expect(uploadedIds()).toEqual(['a']);
+  });
+
+  it('snapshots the saving note when a new child note is opened', async () => {
+    const save = deferred<void>();
+    const creation = deferred<NoteDTO['note']>();
+
+    mocks.noteService.updateNoteContentAndTools.mockReturnValue(save.promise);
+    mocks.noteService.createNote.mockReturnValue(creation.promise);
+
+    const { router } = await mountAt('/note/a');
+    const live = editor().element as HTMLElement;
+    const connectedAtClone: boolean[] = [];
+
+    /**
+     * Records whether the editor was still in the document when its snapshot was taken
+     */
+    vi.spyOn(live, 'cloneNode').mockImplementation(function (this: HTMLElement, deep?: boolean) {
+      connectedAtClone.push(this.isConnected);
+
+      return Node.prototype.cloneNode.call(this, deep);
+    });
+
+    editor().change(content('Hello'));
+    await router.push('/note/a/new');
+    await flushTasks();
+
+    expect(connectedAtClone).toEqual([true]);
+    expect(editor().element?.textContent).toBe('');
+    editor().change(content('Child'));
+
+    expect(mocks.noteService.createNote).toHaveBeenCalledWith(content('Child'), [], 'a');
+
+    save.resolve();
+    await flushTasks();
+
+    expect(renderedTexts()).toEqual(['Hello']);
+    expect(uploadedIds()).toEqual(['a']);
+  });
+
+  it('keeps Home open and uploads the cover with the created id when the note is created after leaving', async () => {
+    const creation = deferred<NoteDTO['note']>();
+
+    mocks.noteService.createNote.mockReturnValue(creation.promise);
+
+    const { router, container } = await mountAt('/new');
+
+    editor().change(content('Hello'));
+    await router.push('/');
+    await flushTasks();
+
+    expect(container.textContent).toContain('Home');
+    expect(render).not.toHaveBeenCalled();
+
+    creation.resolve({ id: 'created-id',
+      content: content('Hello') });
+    await flushTasks();
+
+    expect(router.currentRoute.value.path).toBe('/');
+    expect(mocks.noteService.getNoteById).not.toHaveBeenCalled();
+    expect(renderedTexts()).toEqual(['Hello']);
+    expect(uploadedIds()).toEqual(['created-id']);
+  });
+
+  it('does not prepare a cover for an unchanged note', async () => {
+    const { router } = await mountAt('/note/a');
+
+    await router.push('/');
+    await flushTasks();
+
+    expect(mocks.noteService.updateNoteContentAndTools).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+    expect(mocks.updateCover).not.toHaveBeenCalled();
   });
 
   it('cancels the pending cover when the editor is cleared', async () => {

@@ -106,9 +106,9 @@ describe('useNoteCover', () => {
   it('captures and uploads the content once the save succeeds', async () => {
     const { element, clone } = editor('v1');
     const saved = deferred<NoteId>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
-    changed(element, saved.promise, 'a');
+    changed(element, saved.promise);
     await flushTasks();
     expect(clone).not.toHaveBeenCalled();
     expect(render).not.toHaveBeenCalled();
@@ -124,11 +124,11 @@ describe('useNoteCover', () => {
     const { element, clone } = editor('v1');
     const older = deferred<NoteId>();
     const latest = deferred<NoteId>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
-    changed(element, older.promise, 'a');
+    changed(element, older.promise);
     element.textContent = 'v2';
-    changed(element, latest.promise, 'a');
+    changed(element, latest.promise);
 
     latest.resolve('a');
     await flushTasks();
@@ -145,18 +145,18 @@ describe('useNoteCover', () => {
   it('captures the newest change once the slow upload of the previous one ends', async () => {
     const { element, clone } = editor('v1');
     const upload = deferred<void>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
     updateCover.mockReturnValueOnce(upload.promise);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(uploaded()).toEqual(['a']);
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     element.textContent = 'v3';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
     /** The second change was cloned and queued, then replaced by the third one */
@@ -172,14 +172,14 @@ describe('useNoteCover', () => {
     const { element, clone } = editor('v1');
     const staleImage = deferred<Blob | null>();
     const stale = new Blob(['stale'], { type: 'image/png' });
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
     render.mockReturnValueOnce(staleImage.promise);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
 
     staleImage.resolve(stale);
     await flushTasks();
@@ -192,9 +192,9 @@ describe('useNoteCover', () => {
   it('cancels the pending cover when the editor is cleared before the save', async () => {
     const { element, clone } = editor('v1');
     const saved = deferred<NoteId>();
-    const { changed, clear } = useNoteCover(updateCover);
+    const { changed, clear } = useNoteCover(updateCover, 'a');
 
-    changed(element, saved.promise, 'a');
+    changed(element, saved.promise);
     clear();
     saved.resolve('a');
     await flushTasks();
@@ -207,10 +207,10 @@ describe('useNoteCover', () => {
   it('drops the image rendered before the editor was cleared', async () => {
     const { element, clone } = editor('v1');
     const image = deferred<Blob | null>();
-    const { changed, clear } = useNoteCover(updateCover);
+    const { changed, clear } = useNoteCover(updateCover, 'a');
 
     render.mockReturnValueOnce(image.promise);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(render).toHaveBeenCalledTimes(1);
 
@@ -220,7 +220,7 @@ describe('useNoteCover', () => {
     expect(updateCover).not.toHaveBeenCalled();
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(clone).toHaveBeenCalledTimes(2);
     expect(rendered()).toEqual(['v1', 'v2']);
@@ -230,15 +230,15 @@ describe('useNoteCover', () => {
   it('drops the queued capture when the editor is cleared during the upload', async () => {
     const { element, clone } = editor('v1');
     const upload = deferred<void>();
-    const { changed, clear } = useNoteCover(updateCover);
+    const { changed, clear } = useNoteCover(updateCover, 'a');
 
     updateCover.mockReturnValueOnce(upload.promise);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(uploaded()).toEqual(['a']);
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(clone).toHaveBeenCalledTimes(2);
 
@@ -252,20 +252,20 @@ describe('useNoteCover', () => {
   it('never captures the content whose save failed and continues with the next change', async () => {
     const { element, clone } = editor('v1');
     const failed = deferred<NoteId>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(uploaded()).toEqual(['a']);
 
     element.textContent = 'v2';
-    changed(element, failed.promise, 'a');
+    changed(element, failed.promise);
     failed.reject(new Error('save failed'));
     await flushTasks();
     expect(clone).toHaveBeenCalledTimes(1);
 
     element.textContent = 'v3';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1', 'v3']);
     expect(uploaded()).toEqual(['a', 'a']);
@@ -275,16 +275,16 @@ describe('useNoteCover', () => {
     const { element } = editor('v1');
     const error = new Error('render failed');
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
     render.mockRejectedValueOnce(error);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(consoleError).toHaveBeenCalledWith(error);
     expect(updateCover).not.toHaveBeenCalled();
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1', 'v2']);
     expect(uploaded()).toEqual(['a']);
@@ -294,15 +294,15 @@ describe('useNoteCover', () => {
     const { element } = editor('v1');
     const error = new Error('upload failed');
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
     updateCover.mockRejectedValueOnce(error);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(consoleError).toHaveBeenCalledWith(error);
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1', 'v2']);
     expect(updateCover).toHaveBeenLastCalledWith('a', png);
@@ -310,16 +310,16 @@ describe('useNoteCover', () => {
 
   it('skips the upload when rendering returns no image', async () => {
     const { element } = editor('v1');
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, 'a');
 
     render.mockResolvedValueOnce(null);
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
     expect(updateCover).not.toHaveBeenCalled();
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('a'), 'a');
+    changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(uploaded()).toEqual(['a']);
   });
@@ -328,14 +328,14 @@ describe('useNoteCover', () => {
     const { element, clone } = editor('v1');
     const creation = deferred<NoteId>();
     const update = deferred<NoteId>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed } = useNoteCover(updateCover, null);
 
-    changed(element, creation.promise, null);
+    changed(element, creation.promise);
     await flushTasks();
     expect(clone).not.toHaveBeenCalled();
 
     element.textContent = 'v2';
-    changed(element, update.promise, null);
+    changed(element, update.promise);
 
     creation.resolve('new');
     await flushTasks();
@@ -351,18 +351,19 @@ describe('useNoteCover', () => {
     const { element, clone } = editor('v1');
     const creation = deferred<NoteId>();
     const upload = deferred<void>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed, identify } = useNoteCover(updateCover, null);
 
     updateCover.mockReturnValueOnce(upload.promise);
-    changed(element, creation.promise, null);
+    changed(element, creation.promise);
 
+    identify('new');
     creation.resolve('new');
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
     expect(uploaded()).toEqual(['new']);
 
     element.textContent = 'v2';
-    changed(element, Promise.resolve('new'), 'new');
+    changed(element, Promise.resolve('new'));
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
 
@@ -377,14 +378,15 @@ describe('useNoteCover', () => {
     const first = editor('First');
     const second = editor('Second');
     const upload = deferred<void>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed, open } = useNoteCover(updateCover, null);
 
     updateCover.mockReturnValueOnce(upload.promise);
-    changed(first.element, Promise.resolve('created'), null);
+    changed(first.element, Promise.resolve('created'));
     await flushTasks();
     expect(uploaded()).toEqual(['created']);
 
-    changed(second.element, Promise.resolve('second'), null);
+    open(null);
+    changed(second.element, Promise.resolve('second'));
     await flushTasks();
     expect(rendered()).toEqual(['First', 'Second']);
     expect(uploaded()).toEqual(['created', 'second']);
@@ -395,14 +397,15 @@ describe('useNoteCover', () => {
     const b = editor('B');
     const savedA = deferred<NoteId>();
     const uploadA = deferred<void>();
-    const { changed } = useNoteCover(updateCover);
+    const { changed, open } = useNoteCover(updateCover, 'a');
 
     updateCover
       .mockReturnValueOnce(Promise.resolve())
       .mockReturnValueOnce(uploadA.promise);
 
-    changed(a.element, savedA.promise, 'a');
-    changed(b.element, Promise.resolve('b'), 'b');
+    changed(a.element, savedA.promise);
+    open('b');
+    changed(b.element, Promise.resolve('b'));
     await flushTasks();
     expect(rendered()).toEqual(['B']);
     expect(uploaded()).toEqual(['b']);
@@ -413,23 +416,38 @@ describe('useNoteCover', () => {
     expect(uploaded()).toEqual(['b', 'a']);
 
     b.element.textContent = 'B2';
-    changed(b.element, Promise.resolve('b'), 'b');
+    changed(b.element, Promise.resolve('b'));
     await flushTasks();
     expect(rendered()).toEqual(['B', 'A', 'B2']);
     expect(uploaded()).toEqual(['b', 'a', 'b']);
+  });
+
+  it('skips the detached snapshot when its save fails after leaving', async () => {
+    const { element, clone } = editor('A');
+    const saved = deferred<NoteId>();
+    const { changed, close } = useNoteCover(updateCover, 'a');
+
+    changed(element, saved.promise);
+    close();
+    expect(clone).toHaveBeenCalledTimes(1);
+
+    saved.reject(new Error('save failed'));
+    await flushTasks();
+    expect(render).not.toHaveBeenCalled();
+    expect(uploaded()).toEqual([]);
   });
 
   it('finishes the old upload before writing the newest change of the reopened note', async () => {
     const { element } = editor('v1');
     const reopened = editor('v3');
     const upload = deferred<void>();
-    const leaving = useNoteCover(updateCover);
+    const leaving = useNoteCover(updateCover, 'a');
 
     updateCover.mockReturnValueOnce(upload.promise);
-    leaving.changed(element, Promise.resolve('a'), 'a');
+    leaving.changed(element, Promise.resolve('a'));
     await flushTasks();
 
-    useNoteCover(updateCover).changed(reopened.element, Promise.resolve('a'), 'a');
+    useNoteCover(updateCover, 'a').changed(reopened.element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
 
@@ -443,11 +461,11 @@ describe('useNoteCover', () => {
     const { element, clone } = editor('v1');
     const reopened = editor('v2');
     const saved = deferred<NoteId>();
-    const leaving = useNoteCover(updateCover);
+    const leaving = useNoteCover(updateCover, 'a');
 
-    leaving.changed(element, saved.promise, 'a');
+    leaving.changed(element, saved.promise);
 
-    useNoteCover(updateCover).changed(reopened.element, Promise.resolve('a'), 'a');
+    useNoteCover(updateCover, 'a').changed(reopened.element, Promise.resolve('a'));
     saved.resolve('a');
     await flushTasks();
 
@@ -461,20 +479,20 @@ describe('useNoteCover', () => {
     const reopened = editor('v3');
     const upload = deferred<void>();
     const saved = deferred<NoteId>();
-    const leaving = useNoteCover(updateCover);
+    const leaving = useNoteCover(updateCover, 'a');
 
     updateCover.mockReturnValueOnce(upload.promise);
-    leaving.changed(element, Promise.resolve('a'), 'a');
+    leaving.changed(element, Promise.resolve('a'));
     await flushTasks();
     expect(rendered()).toEqual(['v1']);
 
     element.textContent = 'v2';
-    leaving.changed(element, saved.promise, 'a');
+    leaving.changed(element, saved.promise);
     upload.resolve();
     await flushTasks();
     expect(uploaded()).toEqual(['a']);
 
-    useNoteCover(updateCover).changed(reopened.element, Promise.resolve('a'), 'a');
+    useNoteCover(updateCover, 'a').changed(reopened.element, Promise.resolve('a'));
     saved.resolve('a');
     await flushTasks();
 

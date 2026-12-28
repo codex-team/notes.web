@@ -12,105 +12,69 @@ const COVER_CONTAINER_STYLES: Partial<CSSStyleDeclaration> = {
   paddingTop: '100px',
 };
 
-/** Upload of the rendered cover */
 type PublishCover = (id: NoteId, data: Blob) => Promise<void>;
 
-/** Scheduler state */
 interface UseNoteCoverComposableState {
-  /**
-   * Register the change of the note content: the cover is captured and uploaded once the save of that content succeeds
-   * @param element - live editor element
-   * @param saved - save of the changed content, resolves to the id of the saved note
-   * @param id - known note id, null while the note is a draft
-   */
-  changed: (element: HTMLElement, saved: Promise<NoteId>, id: NoteId | null) => void;
-
-  /** Cancel the pending cover of the note and drop the image of the running capture */
+  /** Register a live editor change and the save it must wait for */
+  changed: (element: HTMLElement, saved: Promise<NoteId>) => void;
+  /** Drop the current note's unfinished captures */
   clear: () => void;
+  /** Start a new editor session, even if both notes are drafts */
+  open: (id: NoteId | null) => void;
+  /** Bind the current draft to its own created id without starting a new session */
+  identify: (id: NoteId) => void;
+  /** Snapshot the outgoing editor before it is removed */
+  close: () => void;
 }
 
-/** Cover captures of one note, shared by every editor session that edits it */
-interface NoteCovers {
-  /** Id of the note, null while it is a draft */
-  id: NoteId | null;
-  /** Latest change waiting for its save, replaced by the next change of the note */
-  pending: Change | null;
-  /** Capture being rendered or uploaded, null when the note is idle */
-  active: Capture | null;
-  /** Capture waiting for the active one, replaced by the next one */
-  waiting: Capture | null;
-}
-
-/** Change of the note content waiting for its save */
-interface Change {
-  covers: NoteCovers;
+/** Save state stays separate from the element so dropping a capture releases its DOM even while the save is pending */
+interface CoverJob {
   publish: PublishCover;
-  /** Live editor element */
-  element: HTMLElement;
-}
-
-/** Cover capture of one saved change */
-interface Capture {
-  covers: NoteCovers;
-  publish: PublishCover;
-  /** Detached clone of the editor, taken once the save succeeded */
-  element: HTMLElement;
-  /** Id the save resolved to */
-  id: NoteId;
-  /** Whether a newer change or a clear dropped the capture, so its image is never published */
+  savedId: NoteId | null;
   stale: boolean;
 }
 
-/**
- * Cover captures of the notes that have any, by note id: registered when a note is edited and forgotten once it is idle, so that another editor session editing the same note finds the captures to drop and the upload to wait for
- */
+interface Capture {
+  job: CoverJob;
+  element: HTMLElement;
+}
+
+/** Shared work of one note, with one active job and at most one newer edit */
+interface NoteCovers {
+  id: NoteId | null;
+  pending: (Capture & { session: NoteCovers }) | null;
+  active: CoverJob | null;
+  waiting: Capture | null;
+}
+
+/** Known notes with unfinished work, shared across editor sessions */
 const notes = new Map<NoteId, NoteCovers>();
 
-function createCovers(): NoteCovers {
+function createCovers(id: NoteId | null): NoteCovers {
   return {
-    id: null,
+    id,
     pending: null,
     active: null,
     waiting: null,
   };
 }
 
-/** Resume in a macrotask, so the change handler returns before rendering starts */
+/** Yield before rendering so it never blocks the change or navigation handler */
 function nextTask(): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
 }
 
-function forget(covers: NoteCovers): void {
-  if (covers.id !== null && notes.get(covers.id) === covers) {
-    notes.delete(covers.id);
-  }
-}
-
-/**
- * Make the captures of the note findable by its id, so that another editor session editing it joins them
- * @param covers - captures of the note
- */
-function register(covers: NoteCovers): void {
-  if (covers.id !== null) {
-    notes.set(covers.id, covers);
-  }
-}
-
-/**
- * Render and upload the capture unless a newer change or a clear dropped it; never fails, so that a cover error never reaches the content autosave
- * @param capture - handed-off capture
- */
-async function render(capture: Capture): Promise<void> {
+async function render({ job, element }: Capture, id: NoteId): Promise<void> {
   try {
     await nextTask();
 
-    if (!capture.stale) {
-      const image = await renderElementScreenshot(capture.element, COVER_CONTAINER_STYLES);
+    if (!job.stale) {
+      const image = await renderElementScreenshot(element, COVER_CONTAINER_STYLES);
 
-      if (image !== null && !capture.stale) {
-        await capture.publish(capture.id, image);
+      if (image !== null && !job.stale) {
+        await job.publish(id, image);
       }
     }
   } catch (error) {
@@ -119,130 +83,176 @@ async function render(capture: Capture): Promise<void> {
 }
 
 /**
- * Start the waiting capture once the note is idle, forget the note once nothing is left
- * @param covers - captures of the note to continue
+ * Detach the latest edit from the live editor without waiting for its save
+ * @param covers - Work of the note being captured
+ */
+function snapshot(covers: NoteCovers): void {
+  const { pending } = covers;
+
+  if (pending !== null) {
+    covers.waiting = {
+      job: pending.job,
+      element: pending.element.cloneNode(true) as HTMLElement,
+    };
+    covers.pending = null;
+  }
+}
+
+/**
+ * Start the next ready capture and remove idle notes from the registry
+ * @param covers - Work of the note to continue
  */
 function advance(covers: NoteCovers): void {
-  const { waiting } = covers;
-
-  if (covers.active !== null) {
-    return;
+  if (covers.pending !== null && covers.pending.job.savedId !== null) {
+    snapshot(covers);
   }
 
-  if (waiting === null) {
-    if (covers.pending === null) {
-      forget(covers);
+  const { id, pending, active, waiting } = covers;
+
+  if (pending === null && active === null && waiting === null) {
+    if (id !== null && notes.get(id) === covers) {
+      notes.delete(id);
     }
 
     return;
   }
 
+  if (id !== null) {
+    notes.set(id, covers);
+  }
+
+  if (active !== null || waiting === null || waiting.job.savedId === null) {
+    return;
+  }
+
   covers.waiting = null;
-  covers.active = waiting;
-  void render(waiting).finally(() => {
+  covers.active = waiting.job;
+  void render(waiting, waiting.job.savedId).finally(() => {
     covers.active = null;
     advance(covers);
   });
 }
 
-/**
- * Drop the pending change and the waiting capture of the note, make the running capture publish nothing
- * @param covers - captures of the note
- */
 function invalidate(covers: NoteCovers): void {
   covers.pending = null;
+  covers.waiting = null;
 
   if (covers.active !== null) {
     covers.active.stale = true;
   }
 
-  covers.waiting = null;
   advance(covers);
 }
 
 /**
- * Clone the editor and hand the capture over to rendering, unless a newer change replaced the change
- * @param change - change whose save succeeded
- * @param id - id the save resolved to
+ * Bind a draft without replacing work registered by a session that already opened the created note
+ * @param covers - Work of the draft to bind
+ * @param id - Id of the created note
  */
-function handOff(change: Change, id: NoteId): void {
-  const { covers } = change;
+function assignId(covers: NoteCovers, id: NoteId): boolean {
+  if (covers.id !== null) {
+    return covers.id === id;
+  }
 
-  /** The draft learns the id of the note created from it, so the changes that follow with that id join its captures */
-  covers.id ??= id;
+  const existing = notes.get(id);
 
-  if (covers.pending !== change) {
+  covers.id = id;
+
+  if (existing !== undefined) {
+    invalidate(covers);
+
+    return false;
+  }
+
+  return true;
+}
+
+function discard(covers: NoteCovers, job: CoverJob): void {
+  if (covers.pending?.job === job) {
+    covers.pending = null;
+  } else if (covers.waiting?.job === job) {
+    covers.waiting = null;
+  } else {
     return;
   }
 
-  covers.pending = null;
-  covers.waiting = {
-    covers,
-    publish: change.publish,
-    element: change.element.cloneNode(true) as HTMLElement,
-    id,
-    stale: false,
-  };
-  register(covers);
   advance(covers);
 }
 
 /**
- * Drop the change whose save failed, so its content is never captured
- * @param change - change whose save failed
+ * Capture a note's latest saved edit and serialize its cover writes independently of autosave.
+ * @param updateCover - Upload of the rendered cover
+ * @param id - Id of the initially opened note, null for a draft
  */
-function discard(change: Change): void {
-  const { covers } = change;
+export function useNoteCover(updateCover: PublishCover, id: NoteId | null): UseNoteCoverComposableState {
+  let session = createCovers(id);
 
-  if (covers.pending !== change) {
-    return;
+  /** A note can accrue background work after this session opens, so look it up at the point of use */
+  function current(): NoteCovers {
+    return session.id === null ? session : notes.get(session.id) ?? session;
   }
 
-  covers.pending = null;
-  advance(covers);
-}
-
-/**
- * Scheduler of note cover refreshes
- *
- * Keeps cover generation out of the autosave: the editor is cloned once the matching save succeeds, then rendered and uploaded in the background. One capture runs at a time per note, only the newest change of a note is published, and covers of different notes do not wait for each other
- * @param updateCover - upload of the rendered cover
- * @returns scheduler state
- */
-export function useNoteCover(updateCover: PublishCover): UseNoteCoverComposableState {
-  /** Captures of the note currently edited in the page */
-  let covers: NoteCovers = createCovers();
-
-  function changed(element: HTMLElement, saved: Promise<NoteId>, id: NoteId | null): void {
-    if (id !== null) {
-      /** Join the captures of the note edited earlier in this page, so the stale ones are dropped and the upload is waited for */
-      covers = notes.get(id) ?? (covers.id === id ? covers : createCovers());
-      covers.id = id;
-    } else if (covers.id !== null) {
-      /** Another draft starts once the current note got its id */
-      covers = createCovers();
-    }
+  function changed(element: HTMLElement, saved: Promise<NoteId>): void {
+    const covers = current();
 
     invalidate(covers);
 
-    const change: Change = {
-      covers,
+    const job: CoverJob = {
       publish: updateCover,
-      element,
+      savedId: null,
+      stale: false,
     };
 
-    covers.pending = change;
-    register(covers);
+    covers.pending = { job,
+      element,
+      session };
+    advance(covers);
 
-    void saved.then(savedId => handOff(change, savedId), () => discard(change));
+    void saved.then((savedId) => {
+      if (covers.pending?.job !== job && covers.waiting?.job !== job) {
+        return;
+      }
+
+      if (!assignId(covers, savedId)) {
+        discard(covers, job);
+
+        return;
+      }
+
+      job.savedId = savedId;
+      advance(covers);
+    }, () => discard(covers, job));
   }
 
   function clear(): void {
-    invalidate(covers);
+    invalidate(current());
+  }
+
+  function close(): void {
+    const covers = current();
+
+    if (covers.pending?.session === session) {
+      snapshot(covers);
+      advance(covers);
+    }
+  }
+
+  function open(nextId: NoteId | null): void {
+    close();
+    session = createCovers(nextId);
+  }
+
+  function identify(createdId: NoteId): void {
+    if (assignId(session, createdId)) {
+      advance(session);
+    }
   }
 
   return {
     changed,
     clear,
+    open,
+    identify,
+    close,
   };
 }
